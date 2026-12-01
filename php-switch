@@ -1,6 +1,25 @@
 #!/bin/bash
 
+SCRIPT_PATH="/usr/local/bin/php-switch"
+
+# Re-run as root via sudo (no password, thanks to the sudoers rule)
+if [ "$EUID" -ne 0 ]; then
+	exec sudo "$SCRIPT_PATH" "$@"
+fi
+
 TARGET=$1
+
+if [ -z "$TARGET" ]; then
+	echo "Usage: php-switch <version>  (e.g. php-switch 8.3)"
+	exit 1
+fi
+
+# Important now that this runs as root: only accept "X.Y"
+if [[ ! "$TARGET" =~ ^[0-9]+\.[0-9]+$ ]]; then
+	echo "Error: invalid version '$TARGET' (expected e.g. 8.3)"
+	exit 1
+fi
+
 
 if [ -z "$TARGET" ]; then
 	echo "Usage: php-switch <version>  (e.g. php-switch 8.3)"
