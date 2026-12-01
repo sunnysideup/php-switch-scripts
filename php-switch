@@ -1,8 +1,13 @@
 #!/bin/bash
+#
+# php-switch - switch Apache, PHP-FPM and the CLI to another installed PHP version.
+# Usage: php-switch <version>   (e.g. php-switch 8.3)
+#
+# Runs as root. Passwordless for all users via /etc/sudoers.d/php-switch.
 
 SCRIPT_PATH="/usr/local/bin/php-switch"
 
-# Re-run as root via sudo (no password, thanks to the sudoers rule)
+# Re-run as root via sudo (passwordless thanks to /etc/sudoers.d/php-switch)
 if [ "$EUID" -ne 0 ]; then
 	exec sudo "$SCRIPT_PATH" "$@"
 fi
@@ -14,15 +19,9 @@ if [ -z "$TARGET" ]; then
 	exit 1
 fi
 
-# Important now that this runs as root: only accept "X.Y"
+# Only accept versions like 8.3 (this runs as root)
 if [[ ! "$TARGET" =~ ^[0-9]+\.[0-9]+$ ]]; then
 	echo "Error: invalid version '$TARGET' (expected e.g. 8.3)"
-	exit 1
-fi
-
-
-if [ -z "$TARGET" ]; then
-	echo "Usage: php-switch <version>  (e.g. php-switch 8.3)"
 	exit 1
 fi
 
@@ -46,12 +45,12 @@ OVERRIDE_DIR="/etc/systemd/system/php${TARGET}-fpm.service.d"
 OVERRIDE_FILE="$OVERRIDE_DIR/override.conf"
 if [ ! -f "$OVERRIDE_FILE" ] || ! grep -q "Type=simple" "$OVERRIDE_FILE"; then
 	echo "  - Applying systemd Type=simple override for php$TARGET-fpm..."
-	sudo mkdir -p "$OVERRIDE_DIR"
-	echo -e "[Service]\nType=simple" | sudo tee "$OVERRIDE_FILE" >/dev/null
-	sudo systemctl daemon-reload
+	mkdir -p "$OVERRIDE_DIR"
+	printf '[Service]\nType=simple\n' > "$OVERRIDE_FILE"
+	systemctl daemon-reload
 fi
 
-if sudo phpdismod -v "$TARGET" snmp 2>/dev/null; then
+if phpdismod -v "$TARGET" snmp 2>/dev/null; then
 	echo "  - Disabled SNMP extension for php$TARGET"
 fi
 
@@ -63,7 +62,7 @@ for modpath in /etc/apache2/mods-enabled/php*.load; do
 	if [ -f "$modpath" ]; then
 		modname=$(basename "$modpath" .load)
 		echo "    - Disabling Apache module: $modname"
-		sudo a2dismod "$modname" >/dev/null 2>&1
+		a2dismod "$modname" >/dev/null 2>&1
 	fi
 done
 
@@ -72,7 +71,7 @@ for confpath in /etc/apache2/conf-enabled/php*-fpm.conf; do
 	if [ -f "$confpath" ]; then
 		confname=$(basename "$confpath" .conf)
 		echo "    - Disabling Apache config: $confname"
-		sudo a2disconf "$confname" >/dev/null 2>&1
+		a2disconf "$confname" >/dev/null 2>&1
 	fi
 done
 
@@ -82,41 +81,42 @@ echo "* Activating PHP $TARGET..."
 # Enable FPM config (Best practice)
 if [ -f "/etc/apache2/conf-available/php$TARGET-fpm.conf" ]; then
 	echo "  - Enabling Apache FPM config: php$TARGET-fpm"
-	sudo a2enconf "php$TARGET-fpm" >/dev/null 2>&1
+	a2enconf "php$TARGET-fpm" >/dev/null 2>&1
 fi
 
 # Enable Module (Optional, but good for compatibility)
 if [ -f "/etc/apache2/mods-available/php$TARGET.load" ]; then
 	echo "  - Enabling Apache module: php$TARGET"
-	sudo a2enmod "php$TARGET" >/dev/null 2>&1
+	a2enmod "php$TARGET" >/dev/null 2>&1
 fi
 
 # 5. CLI Switch
 echo "  - Switching CLI PHP to $TARGET..."
-sudo update-alternatives --set php "/usr/bin/php$TARGET" >/dev/null
+update-alternatives --set php "/usr/bin/php$TARGET" >/dev/null
 
 # 6. Service Management
 echo "* Managing services..."
 
 # Stop other FPM versions
 for sock in /run/php/php*-fpm.sock; do
-	ver=$(echo "$sock" | grep -oP '[\d.]+')
+	[[ $sock =~ php([0-9]+\.[0-9]+)-fpm\.sock$ ]] || continue
+	ver=${BASH_REMATCH[1]}
 	if [ "$ver" != "$TARGET" ] && systemctl is-active --quiet "php${ver}-fpm"; then
 		echo "  - Stopping php${ver}-fpm..."
-		sudo systemctl stop "php${ver}-fpm" >/dev/null 2>&1
+		systemctl stop "php${ver}-fpm" >/dev/null 2>&1
 	fi
 done
 
 # Restart Target FPM
-sudo rm -f "/run/php/php${TARGET}-fpm.sock" "/run/php/php${TARGET}-fpm.pid"
-if ! sudo systemctl restart "php$TARGET-fpm"; then
+rm -f "/run/php/php${TARGET}-fpm.sock" "/run/php/php${TARGET}-fpm.pid"
+if ! systemctl restart "php$TARGET-fpm"; then
 	echo "Error: php$TARGET-fpm failed to start."
 	exit 1
 fi
 
 # Restart Apache (Only once at the end)
 echo "  - Restarting Apache..."
-sudo systemctl restart apache2
+systemctl restart apache2
 
 echo -e "\n* Done. Now running:"
 php -v | head -1
